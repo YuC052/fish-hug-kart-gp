@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>抱鱼小猫咪卡丁车 · Fish-Hug Kart GP</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(#ffe9c9,#fff6e8);font-family:system-ui,"PingFang SC","Microsoft YaHei",sans-serif;color:#5b3a1e;display:flex;flex-direction:column;align-items:center;padding:12px}
+h1{margin:2px;font-size:26px}.sub{opacity:.75;margin-bottom:8px}
+#hud{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-bottom:8px;font-weight:700}
+.pill{background:#fff;border:2px solid #f2c078;border-radius:999px;padding:5px 13px}
+canvas{background:#7ec850;border:4px solid #8a5a2b;border-radius:16px;max-width:97vw;height:auto;box-shadow:0 10px 30px #0002;touch-action:none}
+.row{display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap;justify-content:center}
+button{background:#ff9f43;border:0;color:#fff;font-size:16px;font-weight:800;padding:9px 22px;border-radius:999px;cursor:pointer}
+button.alt{background:#fff;color:#b06a1e;border:2px solid #f2c078}
+button.on{background:#e56b1f}
+.tip{margin-top:8px;opacity:.75;font-size:13px;text-align:center;line-height:1.6}
+</style></head><body>
+<h1>🐱 抱鱼小猫咪卡丁车 🏎️</h1>
+<div class="sub">3 圈大奖赛 · 漂移蓄力 · 道具乱斗 · 抱着小鱼干冲线！</div>
+<div id="hud">
+<span class="pill" id="lap">圈数 1/3</span><span class="pill" id="pos">名次 -/8</span>
+<span class="pill" id="time">00:00.0</span><span class="pill" id="item">道具：无（E 使用）</span>
+<span class="pill" id="msg">选难度，点开始！</span></div>
+<canvas id="c" width="960" height="600"></canvas>
+<div class="row">
+<button class="alt diff" data-d="0">😺 简单</button>
+<button class="alt diff on" data-d="1">😼 普通</button>
+<button class="alt diff" data-d="2">🙀 炸毛（难）</button>
+<button id="start">开始比赛</button>
+<button class="alt" id="sound">🔊 音效开</button>
+</div>
+<div class="tip">键盘：↑/W 油门 · ↓/S 刹车 · ←→/AD 转向 · <b>Shift/空格 漂移</b>（漂移蓄满松开喷火加速）· <b>E/回车 用道具</b><br>
+鼠标/触摸：按住画面左/右半边转向（自动油门），双击用道具。草地减速，撞墙掉速，香蕉皮会打滑！</div>
+<script>
+"use strict";
+const cv=document.getElementById('c'),x=cv.getContext('2d');
+const W=960,H=600,ROAD=78,LAPS=3;
+// ---- track: closed Catmull-Rom spline through control points (multi-corner) ----
+const CP=[[480,95],[700,80],[855,150],[820,300],[885,430],[720,520],[520,470],[400,545],[215,520],[95,440],[150,300],[80,175],[250,95]];
+const track=[];
+for(let s=0;s<CP.length;s++){
+  const p0=CP[(s+CP.length-1)%CP.length],p1=CP[s],p2=CP[(s+1)%CP.length],p3=CP[(s+2)%CP.length];
+  for(let i=0;i<40;i++){const t=i/40,t2=t*t,t3=t2*t;
+    track.push([0.5*((2*p1[0])+(-p0[0]+p2[0])*t+(2*p0[0]-5*p1[0]+4*p2[0]-p3[0])*t2+(-p0[0]+3*p1[0]-3*p2[0]+p3[0])*t3),
+                0.5*((2*p1[1])+(-p0[1]+p2[1])*t+(2*p0[1]-5*p1[1]+4*p2[1]-p3[1])*t2+(-p0[1]+3*p1[1]-3*p2[1]+p3[1])*t3)]);}
+}
+const N=track.length;
+function nearest(px,py,hint){
+  let bi=hint||0,bd=1e18;
+  const lo=hint==null?0:hint-60,hi=hint==null?N:hint+60;
+  for(let i=lo;i<hi;i++){const j=((i%N)+N)%N,dx=px-track[j][0],dy=py-track[j][1],d=dx*dx+dy*dy;
+    if(d<bd){bd=d;bi=j;}}
+  return[bi,Math.sqrt(bd)];
+}
+function angDiff(a,b){let d=a-b;while(d>Math.PI)d-=2*Math.PI;while(d<-Math.PI)d+=2*Math.PI;return d;}
+const clamp=(v,a,b)=>v<a?a:v>b?b:v;
+// ---- racers ----
+const NAMES=['你·抱鱼小猫咪 🐱','大肥鱼 🐟','Mochi 🍡','橘子 🍊','煤球 ⚫','奶盖 🥛','三花 🌸','小鱼干本干 🐠'];
+const COLS=['#ff9f43','#4aa3df','#f6a6c1','#f39c12','#555','#f5f0e6','#e67e22','#2ecc71'];
+const DIFF=[{ai:.90,rubber:.05,label:'简单'},{ai:.985,rubber:.07,label:'普通'},{ai:1.06,rubber:.09,label:'炸毛'}];
+let diff=1,karts=[],boxes=[],bananas=[],missiles=[],parts=[],cones=[];
+let state='ready',count=0,elapsed=0,lastTs=0,shake=0;
+function seedItems(){
+  boxes=[];for(let i=0;i<10;i++){const idx=(i*52+30)%N,p=track[idx];
+    boxes.push({x:p[0]+((i%3)-1)*26,y:p[1]+((i%2)?18:-18),on:true,t:0});}
+  cones=[];for(let i=0;i<14;i++){const idx=(i*37+90)%N,p=track[idx],q=track[(idx+4)%N];
+    const a=Math.atan2(q[1]-p[1],q[0]-p[0])+Math.PI/2,off=(i%2?1:-1)*(ROAD-16);
+    cones.push({x:p[0]+Math.cos(a)*off,y:p[1]+Math.sin(a)*off});}
+  bananas=[];missiles=[];parts=[];
+}
+function reset(){
+  seedItems();elapsed=0;
+  karts=NAMES.map((n,i)=>{
+    const slot=[3,0,1,2,4,5,6,7][i]; // player starts 4th on the grid
+    const idx=((N-14-Math.floor(slot/2)*9)%N+N)%N,p=track[idx],q=track[(idx+6)%N];
+    const a=Math.atan2(q[1]-p[1],q[0]-p[0]),side=(slot%2?24:-24);
+    return{name:n,col:COLS[i],x:p[0]+Math.cos(a+Math.PI/2)*side,y:p[1]+Math.sin(a+Math.PI/2)*side,
+      a,v:0,ai:i>0,skill:.94+Math.random()*.09,line:(Math.random()*2-1)*30,
+      prog:idx-N,lastIdx:idx,lap:1,boost:0,drift:0,drifting:false,spin:0,shield:0,
+      item:null,itemCd:0,finished:0,offroad:false,stuck:0};
+  });
+}
+reset();
+// ---- audio (WebAudio, no assets) ----
+let AC=null,soundOn=true;
+function beep(f,d,type,g){if(!soundOn)return;try{
+  AC=AC||new (window.AudioContext||window.webkitAudioContext)();
+  const o=AC.createOscillator(),gn=AC.createGain();o.type=type||'square';o.frequency.value=f;
+  gn.gain.setValueAtTime(g||.05,AC.currentTime);gn.gain.exponentialRampToValueAtTime(.001,AC.currentTime+d);
+  o.connect(gn).connect(AC.destination);o.start();o.stop(AC.currentTime+d);}catch(e){}}
+const sfx={count:()=>beep(440,.15),go:()=>beep(880,.35,'square',.07),pick:()=>{beep(990,.08);setTimeout(()=>beep(1320,.1),70);},
+  boost:()=>beep(300,.3,'sawtooth',.04),hit:()=>beep(140,.25,'sawtooth',.07),banana:()=>beep(700,.18,'sine',.06),
+  missile:()=>beep(1200,.25,'sawtooth',.03),win:()=>[523,659,784,1046].forEach((f,i)=>setTimeout(()=>beep(f,.25),i*140))};
+// ---- input ----
+const keys={};
+addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=1;keys[e.key]=1;
+  if([' ','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key))e.preventDefault();
+  if((e.key.toLowerCase()==='e'||e.key==='Enter')&&state==='race')useItem(karts[0]);});
+addEventListener('keyup',e=>{keys[e.key.toLowerCase()]=0;keys[e.key]=0;});
+let pointer=null,lastTap=0;
+cv.addEventListener('pointerdown',e=>{const r=cv.getBoundingClientRect();
+  pointer=(e.clientX-r.left)/r.width;
+  const now=performance.now();if(now-lastTap<320&&state==='race')useItem(karts[0]);lastTap=now;});
+addEventListener('pointerup',()=>pointer=null);
+document.querySelectorAll('.diff').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('.diff').forEach(o=>o.classList.remove('on'));b.classList.add('on');
+  diff=+b.dataset.d;if(state!=='race'){reset();draw();}});
+document.getElementById('sound').onclick=e=>{soundOn=!soundOn;
+  e.target.textContent=soundOn?'🔊 音效开':'🔇 音效关';};
+document.getElementById('start').onclick=startRace;
+function startRace(){reset();state='count';count=3.999;msg('准备…');draw();}
+function msg(s){document.getElementById('msg').textContent=s;}
+// ---- items ----
+const ITEMS=['boost','banana','missile','shield'];
+const ITEM_NAME={boost:'🐟 小鱼干加速',banana:'🍌 香蕉皮',missile:'🚀 小鱼导弹',shield:'🫧 泡泡护盾'};
+function giveItem(k){
+  // weighted by position: leaders get weaker items, tail gets missiles (classic kart balance)
+  const rank=rankOf(k),r=Math.random();
+  k.item=rank<=2?(r<.55?'banana':r<.85?'boost':'shield')
+        :rank>=6?(r<.45?'missile':r<.8?'boost':'shield')
+        :(r<.3?'boost':r<.55?'banana':r<.8?'missile':'shield');
+  if(!k.ai){msg('拿到道具：'+ITEM_NAME[k.item]);sfx.pick();}
+}
+function useItem(k){
+  if(!k.item||k.finished)return;const it=k.item;k.item=null;
+  if(it==='boost'){k.boost=Math.max(k.boost,1.4);if(!k.ai)sfx.boost();}
+  else if(it==='banana'){bananas.push({x:k.x-Math.cos(k.a)*26,y:k.y-Math.sin(k.a)*26,owner:k,t:0});
+    if(!k.ai)sfx.banana();}
+  else if(it==='shield'){k.shield=6;if(!k.ai)sfx.pick();}
+  else if(it==='missile'){
+    const ahead=karts.filter(o=>o!==k&&!o.finished&&o.prog>k.prog).sort((a,b)=>a.prog-b.prog)[0];
+    missiles.push({x:k.x+Math.cos(k.a)*24,y:k.y+Math.sin(k.a)*24,a:k.a,v:330,target:ahead||null,owner:k,t:0});
+    if(!k.ai)sfx.missile();}
+}
+function rankOf(k){return[...karts].sort((a,b)=>b.prog-a.prog).indexOf(k)+1;}
+function hitKart(k,why){
+  if(k.shield>0){k.shield=0;if(!k.ai){msg('泡泡护盾挡住了！');sfx.pick();}return;}
+  if(k.spin>0)return;k.spin=1.1;k.v*=.25;k.boost=0;
+  for(let i=0;i<14;i++)parts.push({x:k.x,y:k.y,vx:(Math.random()-.5)*160,vy:(Math.random()-.5)*160,t:.6,c:'#ffd93d'});
+  if(!k.ai){msg(why==='banana'?'踩到香蕉皮啦！🍌':'被导弹打中啦！🚀');sfx.hit();shake=8;}
+}
+// ---- physics / AI ----
+function stepKart(k,dt){
+  if(k.finished){k.v*=Math.pow(.4,dt);k.x+=Math.cos(k.a)*k.v*dt;k.y+=Math.sin(k.a)*k.v*dt;return;}
+  const[ni,dist]=nearest(k.x,k.y,k.lastIdx);
+  let dIdx=ni-k.lastIdx;if(dIdx>N/2)dIdx-=N;if(dIdx<-N/2)dIdx+=N;
+  k.prog+=dIdx;k.lastIdx=ni;k.offroad=dist>ROAD;
+  k.lap=clamp(Math.floor(k.prog/N)+1,1,LAPS);
+  if(k.prog>=N*LAPS&&!k.finished){k.finished=elapsed;
+    if(!k.ai){state='done';sfx.win();msg('冲线啦！第 '+rankOf(k)+' 名 🎉');}}
+  let steer=0,gas=0,brake=0,wantDrift=false;
+  const D=DIFF[diff];
+  if(!k.ai){
+    gas=(keys['arrowup']||keys['w']||pointer!==null)?1:0;
+    brake=(keys['arrowdown']||keys['s'])?1:0;
+    steer=((keys['arrowleft']||keys['a'])?-1:0)+((keys['arrowright']||keys['d'])?1:0);
+    if(pointer!==null)steer=pointer<.5?-1:1;
+    wantDrift=!!(keys['shift']||keys[' '])&&steer!==0&&k.v>120;
+  }else{
+    // racing line: aim ahead on spline with personal offset, tighten offset in corners
+    const look=Math.floor(26+k.v*.16),tp=track[(ni+look)%N],tq=track[(ni+look+8)%N];
+    const ta=Math.atan2(tq[1]-tp[1],tq[0]-tp[0]);
+    const tx=tp[0]+Math.cos(ta+Math.PI/2)*k.line,ty=tp[1]+Math.sin(ta+Math.PI/2)*k.line;
+    const want=Math.atan2(ty-k.y,tx-k.x),da=angDiff(want,k.a);
+    steer=clamp(da*2.2,-1,1);
+    // corner speed: curvature ahead limits throttle; better AI brakes later
+    const far=track[(ni+70)%N],curve=Math.abs(angDiff(Math.atan2(far[1]-tp[1],far[0]-tp[0]),ta));
+    gas=curve>1.15&&k.v>215*k.skill?0:1;brake=curve>1.5&&k.v>235?1:0;
+    wantDrift=Math.abs(da)>.55&&k.v>170&&Math.random()<.02+diff*.02;
+    // avoid bananas ahead
+    for(const b of bananas){const dx=b.x-k.x,dy=b.y-k.y;
+      if(dx*dx+dy*dy<3600&&Math.cos(k.a)*dx+Math.sin(k.a)*dy>0)steer+=dx*Math.sin(k.a)-dy*Math.cos(k.a)>0?-.8:.8;}
+    // item use with reaction delay; drop banana in corners, fire missile when target in range
+    k.itemCd-=dt;
+    if(k.item&&k.itemCd<=0){
+      const ahead=karts.some(o=>o!==k&&o.prog>k.prog&&o.prog-k.prog<N*.5);
+      if(k.item==='boost'&&Math.abs(da)<.3)useItem(k);
+      else if(k.item==='banana'&&Math.abs(da)>.35)useItem(k);
+      else if(k.item==='missile'&&ahead)useItem(k);
+      else if(k.item==='shield')useItem(k);
+      k.itemCd=.4+Math.random()*.8;
+    }
+  }
+  // speed model
+  let top=252;
+  if(k.ai){
+    // rubber-banding: capped catch-up / ease-off relative to player
+    const gap=(karts[0].prog-k.prog)/N; // laps behind player
+    top*=D.ai*k.skill*(1+clamp(gap,-1,1)*D.rubber);
+  }
+  if(k.offroad)top*=.48;
+  if(k.boost>0){k.boost-=dt;top*=1.45;
+    parts.push({x:k.x-Math.cos(k.a)*20,y:k.y-Math.sin(k.a)*20,vx:-Math.cos(k.a)*90,vy:-Math.sin(k.a)*90,t:.35,c:'#ff7b1c'});}
+  if(k.spin>0){k.spin-=dt;k.a+=9*dt;gas=0;}
+  if(gas)k.v+=(k.v<top?190*dt:-260*dt);
+  else k.v-=90*dt;
+  if(brake)k.v-=300*dt;
+  k.v=clamp(k.v,-70,top*1.5);
+  // steering & drift
+  const grip=clamp(Math.abs(k.v)/130,0,1);
+  if(wantDrift&&k.spin<=0){
+    if(!k.drifting){k.drifting=true;k.drift=0;}
+    k.drift=Math.min(1.6,k.drift+dt);
+    k.a+=steer*2.9*dt*grip;
+    parts.push({x:k.x,y:k.y+8,vx:(Math.random()-.5)*60,vy:-30-Math.random()*40,t:.4,c:k.drift>1?'#4aa3df':'#fff'});
+  }else{
+    if(k.drifting&&k.drift>.55){k.boost=Math.max(k.boost,k.drift>1.15?1.5:.8);
+      if(!k.ai)sfx.boost();}
+    k.drifting=false;k.drift=0;
+    k.a+=steer*2.15*dt*grip*(k.v<0?-1:1);
+  }
+  k.x+=Math.cos(k.a)*k.v*dt;k.y+=Math.sin(k.a)*k.v*dt;
+  // soft wall at road edge + track bounds
+  const[ni2,dist2]=nearest(k.x,k.y,k.lastIdx);
+  if(dist2>ROAD+46){const p=track[ni2],a=Math.atan2(k.y-p[1],k.x-p[0]);
+    k.x=p[0]+Math.cos(a)*(ROAD+46);k.y=p[1]+Math.sin(a)*(ROAD+46);k.v*=.55;
+    if(!k.ai){shake=Math.max(shake,4);sfx.hit();}}
+  k.x=clamp(k.x,18,W-18);k.y=clamp(k.y,18,H-18);
+  // AI anti-stuck: snap back to racing line if barely moving
+  if(k.ai&&Math.abs(k.v)<28&&k.spin<=0){k.stuck+=dt;
+    if(k.stuck>2.5){const p=track[ni2],q=track[(ni2+8)%N];
+      k.x=p[0];k.y=p[1];k.a=Math.atan2(q[1]-p[1],q[0]-p[0]);k.v=90;k.stuck=0;}}
+  else k.stuck=0;
+  if(k.shield>0)k.shield-=dt;
+  // pickups & hazards
+  for(const b of boxes)if(b.on&&Math.hypot(b.x-k.x,b.y-k.y)<30&&!k.item){
+    b.on=false;b.t=6;giveItem(k);if(k.ai)k.itemCd=.6+Math.random()*1.4;}
+  for(const b of bananas){if(b.owner!==k||b.t>1.2){
+    if(Math.hypot(b.x-k.x,b.y-k.y)<24){hitKart(k,'banana');b.dead=true;}}}
+  for(const c of cones)if(Math.hypot(c.x-k.x,c.y-k.y)<20){k.v*=.6;
+    const a=Math.atan2(k.y-c.y,k.x-c.x);k.x=c.x+Math.cos(a)*21;k.y=c.y+Math.sin(a)*21;}
+}
+function stepWorld(dt){
+  for(const b of boxes)if(!b.on){b.t-=dt;if(b.t<=0)b.on=true;}
+  bananas=bananas.filter(b=>{b.t+=dt;return!b.dead&&b.t<25;});
+  missiles=missiles.filter(m=>{
+    m.t+=dt;
+    if(m.target&&!m.target.finished){
+      const want=Math.atan2(m.target.y-m.y,m.target.x-m.x);
+      m.a+=clamp(angDiff(want,m.a),-3.2*dt,3.2*dt);}
+    m.x+=Math.cos(m.a)*m.v*dt;m.y+=Math.sin(m.a)*m.v*dt;
+    parts.push({x:m.x,y:m.y,vx:0,vy:0,t:.3,c:'#ffb3ba'});
+    for(const k of karts)if(k!==m.owner&&Math.hypot(k.x-m.x,k.y-m.y)<26){hitKart(k,'missile');return false;}
+    return m.t<6&&m.x>0&&m.x<W&&m.y>0&&m.y<H;});
+  // kart-kart bumps
+  for(let i=0;i<karts.length;i++)for(let j=i+1;j<karts.length;j++){
+    const a=karts[i],b=karts[j],dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy);
+    if(d>0&&d<34){const push=(34-d)/2,ux=dx/d,uy=dy/d;
+      a.x-=ux*push;a.y-=uy*push;b.x+=ux*push;b.y+=uy*push;
+      const avg=(a.v+b.v)/2;a.v=avg*.97;b.v=avg*.97;}}
+  parts=parts.filter(p=>{p.t-=dt;p.x+=p.vx*dt;p.y+=p.vy*dt;return p.t>0;});
+}
+// ---- drawing ----
+function drawTrack(){
+  x.fillStyle='#7ec850';x.fillRect(0,0,W,H);
+  // grass stripes + decorations (deterministic)
+  x.fillStyle='#74bd47';for(let i=0;i<12;i++)if(i%2)x.fillRect(i*80,0,80,H);
+  const deco=[[60,60],[900,60],[480,300],[60,545],[905,545],[480,180],[300,320],[660,330]];
+  x.font='26px serif';deco.forEach((d,i)=>x.fillText(i%3?'🌳':'🌸',d[0],d[1]));
+  const path=()=>{x.beginPath();track.forEach((p,i)=>i?x.lineTo(p[0],p[1]):x.moveTo(p[0],p[1]));x.closePath();};
+  x.lineJoin='round';
+  path();x.strokeStyle='#e74c3c';x.lineWidth=ROAD*2+14;x.stroke();
+  path();x.strokeStyle='#fff';x.lineWidth=ROAD*2+6;x.stroke();
+  path();x.strokeStyle='#5d5d6e';x.lineWidth=ROAD*2;x.stroke();
+  path();x.strokeStyle='#ffffff88';x.lineWidth=3;x.setLineDash([16,20]);x.stroke();x.setLineDash([]);
+  // start/finish checker at index 0
+  const p=track[0],q=track[6],a=Math.atan2(q[1]-p[1],q[0]-p[0]);
+  x.save();x.translate(p[0],p[1]);x.rotate(a);
+  for(let r=0;r<8;r++)for(let c=0;c<2;c++){x.fillStyle=(r+c)%2?'#222':'#fff';
+    x.fillRect(c*11-11,-ROAD+r*(ROAD*2/8),11,ROAD*2/8);}
+  x.restore();
+  x.font='20px serif';cones.forEach(c=>x.fillText('🚧',c.x-10,c.y+7));
+}
+function drawKart(k){
+  x.save();x.translate(k.x,k.y);x.rotate(k.a);
+  if(k.shield>0){x.strokeStyle='#7fd4ff';x.lineWidth=3;x.beginPath();x.arc(0,0,27,0,7);x.stroke();}
+  x.fillStyle='#222';[[-13,-15],[9,-15],[-13,9],[9,9]].forEach(w=>x.fillRect(w[0],w[1],11,7));
+  x.fillStyle=k.col;x.beginPath();x.roundRect(-18,-13,38,26,9);x.fill();
+  x.strokeStyle='#0003';x.stroke();
+  x.fillStyle='#fff8';x.beginPath();x.roundRect(2,-9,13,18,5);x.fill(); // windshield
+  x.font='19px serif';x.textAlign='center';
+  x.fillText(k.ai?['','🐟','🍡','🍊','⚫','🥛','🌸','🐠'][karts.indexOf(k)]:'🐱',-4,7);
+  if(!k.ai){x.font='13px serif';x.fillText('🐟',-16,5);} // hugging the fish
+  x.restore();
+  if(!k.ai){x.fillStyle='#e56b1f';x.beginPath();
+    x.moveTo(k.x-8,k.y-34);x.lineTo(k.x+8,k.y-34);x.lineTo(k.x,k.y-24);x.fill();}
+}
+function draw(){
+  x.save();
+  if(shake>0){x.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake);shake*=.85;if(shake<.3)shake=0;}
+  drawTrack();
+  x.font='24px serif';x.textAlign='center';
+  boxes.forEach(b=>{if(b.on){x.fillStyle='#fff3';x.beginPath();x.arc(b.x,b.y,17,0,7);x.fill();
+    x.fillText('🎁',b.x,b.y+8);}});
+  bananas.forEach(b=>x.fillText('🍌',b.x,b.y+8));
+  missiles.forEach(m=>{x.save();x.translate(m.x,m.y);x.rotate(m.a);x.fillText('🚀',0,8);x.restore();});
+  parts.forEach(p=>{x.globalAlpha=clamp(p.t*2,0,1);x.fillStyle=p.c;
+    x.beginPath();x.arc(p.x,p.y,4,0,7);x.fill();});x.globalAlpha=1;
+  [...karts].sort((a,b)=>a.y-b.y).forEach(drawKart);
+  // minimap
+  x.save();x.translate(W-150,14);x.scale(.135,.135);
+  x.beginPath();track.forEach((p,i)=>i?x.lineTo(p[0],p[1]):x.moveTo(p[0],p[1]));x.closePath();
+  x.strokeStyle='#fff';x.lineWidth=26;x.stroke();x.strokeStyle='#5d5d6e';x.lineWidth=18;x.stroke();
+  karts.forEach(k=>{x.fillStyle=k.ai?'#fff':'#ff7b1c';x.beginPath();x.arc(k.x,k.y,k.ai?22:34,0,7);x.fill();});
+  x.restore();
+  x.restore();
+  if(state==='count'){
+    x.fillStyle='#0006';x.fillRect(0,0,W,H);x.fillStyle='#fff';x.textAlign='center';
+    x.font='900 110px system-ui';x.fillText(count>0.999?Math.ceil(count-0.999):'GO!',W/2,H/2+36);
+    x.font='700 24px system-ui';x.fillText('难度：'+DIFF[diff].label+' · 3 圈 · 漂移蓄力松开喷火',W/2,H/2+86);}
+  if(state==='done'){
+    const order=[...karts].sort((a,b)=>(a.finished||1e9)-(b.finished||1e9)||b.prog-a.prog);
+    x.fillStyle='#0009';x.fillRect(0,0,W,H);x.fillStyle='#fff';x.textAlign='center';
+    x.font='900 44px system-ui';x.fillText('🏁 比赛结束',W/2,110);
+    x.font='700 23px system-ui';
+    order.forEach((k,i)=>x.fillText((i+1)+'. '+k.name+(k.finished?'  '+fmt(k.finished):'  未完赛'),W/2,165+i*40));
+    x.font='600 19px system-ui';x.fillText('点「开始比赛」再来一局',W/2,165+order.length*40+26);}
+}
+function fmt(s){const m=Math.floor(s/60),ss=s%60;return String(m).padStart(2,'0')+':'+ss.toFixed(1).padStart(4,'0');}
+function hud(){
+  const p=karts[0];
+  document.getElementById('lap').textContent='圈数 '+p.lap+'/'+LAPS;
+  document.getElementById('pos').textContent='名次 '+rankOf(p)+'/'+karts.length;
+  document.getElementById('time').textContent=fmt(elapsed);
+  document.getElementById('item').textContent='道具：'+(p.item?ITEM_NAME[p.item]+'（E 使用）':'无');
+}
+function frame(ts){
+  const dt=clamp((ts-lastTs)/1000||0,0,.033);lastTs=ts;
+  if(state==='count'){
+    const before=Math.ceil(count);count-=dt;
+    if(Math.ceil(count)!==before&&count>0)sfx.count();
+    if(count<=0){state='race';sfx.go();msg('出发！漂移蓄力，道具乱斗！');}}
+  else if(state==='race'||state==='done'){
+    if(state==='race')elapsed+=dt;
+    karts.forEach(k=>stepKart(k,dt));stepWorld(dt);}
+  draw();hud();
+  requestAnimationFrame(frame);
+}
+draw();hud();requestAnimationFrame(frame);
+</script></body></html>
